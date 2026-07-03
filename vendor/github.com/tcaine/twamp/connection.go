@@ -146,15 +146,6 @@ type TwampSessionConfig struct {
 	// implementations must provide a way of making the padding consist of all
 	// zeros.
 	ZeroPad bool
-	// ErrorEstimate is the 16-bit Error Estimate field sent in TWAMP test packets.
-	// Format (RFC 4656 Section 4.1.2):
-	//   Bit 15: S (Synchronized) - 1 if clock is synced to UTC via external source
-	//   Bit 14: Z (Zero) - 1 if timestamp is not available
-	//   Bits 8-13: Scale (6-bit unsigned)
-	//   Bits 0-7: Multiplier (8-bit unsigned)
-	// Error in seconds = Multiplier × 2^(-Scale)
-	// Default: 0x0101 (S=0, Z=0, Scale=1, Mult=1 = 0.5s error)
-	ErrorEstimate uint16
 }
 
 func (c *TwampConnection) getTwampServerStartMessage() (*TwampServerStart, error) {

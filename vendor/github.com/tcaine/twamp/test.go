@@ -21,12 +21,11 @@ import (
 TWAMP test connection used for running TWAMP tests.
 */
 type TwampTest struct {
-	session  *TwampSession
-	conn     *net.UDPConn
-	pktConn  *ipv4.PacketConn // For reading TTL from received packets
-	seq      uint32
-	results  map[uint32]*TwampResults
-	mutex    sync.RWMutex
+	session *TwampSession
+	conn    *net.UDPConn
+	seq     uint32
+	results map[uint32]*TwampResults
+	mutex   sync.RWMutex
 }
 
 /*
@@ -53,16 +52,7 @@ func (t *TwampTest) SetConnection(conn *net.UDPConn) error {
 		return fmt.Errorf("setting TOS: %w", err)
 	}
 
-	// Create PacketConn for reading TTL from incoming packets
-	pktConn := ipv4.NewPacketConn(conn)
-	// Enable TTL control message reception
-	if err := pktConn.SetControlMessage(ipv4.FlagTTL, true); err != nil {
-		log.Printf("Warning: could not enable TTL control messages: %v", err)
-		// Continue without TTL reading capability
-	}
-
 	t.conn = conn
-	t.pktConn = pktConn
 	return nil
 }
 
@@ -238,52 +228,25 @@ func (t *TwampTest) readReplies(results chan TwampResults, done <-chan bool, wg 
 	defer wg.Done()
 	paddingSize := t.GetSession().config.Padding
 	packetSize := basePacketSize + paddingSize
-	buf := make([]byte, packetSize+64) // Extra space for safety
-
 	for {
 		select {
 		case <-done:
 			return
 		default:
 		}
-
-		// Set read deadline
-		timeout := time.Now().Add(time.Duration(t.GetTimeout()) * time.Second)
-		t.conn.SetReadDeadline(timeout)
-
-		// Read with control message to get TTL
-		var receivedTTL int = -1 // -1 means unknown
-		var n int
-		var err error
-
-		if t.pktConn != nil {
-			var cm *ipv4.ControlMessage
-			n, cm, _, err = t.pktConn.ReadFrom(buf)
-			if cm != nil {
-				receivedTTL = cm.TTL
-			}
-		} else {
-			n, err = t.conn.Read(buf)
-		}
-
+		buffer, err := readFromSocket(t.GetConnection(), packetSize, t.GetTimeout())
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				break
 			}
-			// Timeout or other error
+			log.Printf("reading reply: %s", err)
 			continue
 		}
 
 		finished := time.Now()
 
-		if n < packetSize {
-			log.Printf("readReplies: expected %d bytes, got %d", packetSize, n)
-			continue
-		}
-
-		buffer := bytes.NewBuffer(buf[:n])
 		responseHeader := MeasurementPacket{}
-		err = binary.Read(buffer, binary.BigEndian, &responseHeader)
+		err = binary.Read(&buffer, binary.BigEndian, &responseHeader)
 		if err != nil {
 			log.Printf("Failed to deserialize measurement package. %v", err)
 			continue
@@ -321,7 +284,6 @@ func (t *TwampTest) readReplies(results chan TwampResults, done <-chan bool, wg 
 		r.SenderTimestamp = NewTimestamp(responseHeader.SenderTimeStamp)
 		r.SenderErrorEstimate = responseHeader.SenderErrorEstimate
 		r.SenderTTL = responseHeader.SenderTtl
-		r.ReceivedTTL = receivedTTL
 		r.FinishedTimestamp = finished
 		rCopy := *r
 		t.mutex.Unlock()
@@ -335,40 +297,16 @@ Read a single reply and return it as a *TwampResults
 func (t *TwampTest) readReply(size int) (*TwampResults, error) {
 	paddingSize := t.GetSession().config.Padding
 	packetSize := basePacketSize + paddingSize
-	buf := make([]byte, packetSize+64) // Extra space for safety
-
-	// Set read deadline
-	timeout := time.Now().Add(time.Duration(t.GetTimeout()) * time.Second)
-	t.conn.SetReadDeadline(timeout)
-
-	// Read with control message to get TTL
-	var receivedTTL int = -1 // -1 means unknown
-	var n int
-	var err error
-
-	if t.pktConn != nil {
-		var cm *ipv4.ControlMessage
-		n, cm, _, err = t.pktConn.ReadFrom(buf)
-		if cm != nil {
-			receivedTTL = cm.TTL
-		}
-	} else {
-		n, err = t.conn.Read(buf)
-	}
-
+	// receive test packets - allocate a receive buffer of a size we expect to receive plus a bit to know if we get some garbage
+	buffer, err := readFromSocket(t.GetConnection(), packetSize, t.GetTimeout())
 	if err != nil {
 		return nil, err
 	}
 
 	finished := time.Now()
 
-	if n < packetSize {
-		return nil, fmt.Errorf("readReply: expected %d bytes, got %d", packetSize, n)
-	}
-
-	buffer := bytes.NewBuffer(buf[:n])
 	responseHeader := MeasurementPacket{}
-	err = binary.Read(buffer, binary.BigEndian, &responseHeader)
+	err = binary.Read(&buffer, binary.BigEndian, &responseHeader)
 	if err != nil {
 		return nil, fmt.Errorf("Failed to deserialize measurement package. %v", err)
 	}
@@ -394,7 +332,6 @@ func (t *TwampTest) readReply(size int) (*TwampResults, error) {
 	r.SenderTimestamp = NewTimestamp(responseHeader.SenderTimeStamp)
 	r.SenderErrorEstimate = responseHeader.SenderErrorEstimate
 	r.SenderTTL = responseHeader.SenderTtl
-	r.ReceivedTTL = receivedTTL
 	r.FinishedTimestamp = finished
 	return r, nil
 }
@@ -431,15 +368,10 @@ func (t *TwampTest) RunSingle() (*TwampResults, error) {
 func (t *TwampTest) putMessageOnWire() (int, byte, time.Time, error) {
 	timestamp := time.Now()
 	ttl := byte(87)
-	// Use configured ErrorEstimate if set, otherwise default to 0x0101
-	errorEstimate := t.GetSession().GetConfig().ErrorEstimate
-	if errorEstimate == 0 {
-		errorEstimate = 0x0101 // Default: S=0, Z=0, Scale=1, Mult=1 = 0.5s error
-	}
 	packetHeader := MeasurementPacket{
 		Sequence:            t.seq,
 		Timestamp:           *NewTwampTimestamp(timestamp),
-		ErrorEstimate:       errorEstimate,
+		ErrorEstimate:       0x0101,
 		MBZ:                 0x0000,
 		ReceiveTimeStamp:    TwampTimestamp{},
 		SenderSequence:      0,
