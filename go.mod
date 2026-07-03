@@ -1,6 +1,6 @@
 module network-test-api
 
-go 1.24
+go 1.25.0
 
 require (
 	github.com/gorilla/mux v1.8.1
@@ -8,6 +8,6 @@ require (
 )
 
 require (
-	golang.org/x/net v0.38.0 // indirect
-	golang.org/x/sys v0.31.0 // indirect
+	golang.org/x/net v0.55.0 // indirect
+	golang.org/x/sys v0.45.0 // indirect
 )

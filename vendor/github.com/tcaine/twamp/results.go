@@ -18,7 +18,6 @@ type TwampResults struct {
 	SenderTimestamp     time.Time `json:"senderTimestamp"`
 	SenderErrorEstimate uint16    `json:"senderErrorEstimate"`
 	SenderTTL           byte      `json:"senderTTL"`
-	ReceivedTTL         int       `json:"receivedTTL"` // TTL of the response packet (for reverse hop calculation)
 	FinishedTimestamp   time.Time `json:"finishedTimestamp"`
 	SenderSize          int       `json:"senderSize"`
 	SenderPaddingSize   int       `json:"senderPaddingSize"`
